@@ -271,6 +271,7 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
+          // === HEADER (Blue Section) ===
           Container(
             padding: const EdgeInsets.all(16),
             color: Colors.indigo,
@@ -279,24 +280,44 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
                 const Icon(Icons.airplanemode_active, color: Colors.white),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(
-                    "Boarding Pass Found",
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        "Boarding Pass Found",
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                      // DATE is shown here (Primary Location)
+                      Text(
+                        "${ticket.dateFormatted} • ${ticket.carrier} ${ticket.flightNumber}",
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16),
+                      ),
+                    ],
                   ),
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(4)),
-                  child: Text(ticket.pnr, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  padding:
+                  const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                      color: Colors.white24,
+                      borderRadius: BorderRadius.circular(4)),
+                  child: Text(ticket.pnr,
+                      style: const TextStyle(
+                          color: Colors.white, fontWeight: FontWeight.bold)),
                 )
               ],
             ),
           ),
+
+          // === DETAILS (White Section) ===
           Padding(
             padding: const EdgeInsets.all(20.0),
             child: Column(
               children: [
-                // Route Row
+                // Route Row (Origin -> Destination)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -306,12 +327,25 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
                   ],
                 ),
                 const Divider(height: 30),
-                // Details Row
+
+                // Passenger Name Row (Removed Date from here)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    _buildDetailItem("Passenger", ticket.passengerName),
-                    _buildDetailItem("Flight", "${ticket.carrier}-${ticket.flightNumber}"),
+                    Expanded(
+                        child: _buildDetailItem(
+                            "Passenger", ticket.passengerName)),
+                  ],
+                ),
+                const SizedBox(height: 16),
+
+                // Class & Seat Row
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                        child: _buildDetailItem("Class", ticket.seatClass)),
+                    _buildDetailItem("Seat", ticket.seatNumber),
                   ],
                 ),
               ],

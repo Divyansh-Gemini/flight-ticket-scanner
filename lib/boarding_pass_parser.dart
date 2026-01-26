@@ -6,6 +6,9 @@ class FlightTicket {
   final String to;
   final String carrier;
   final String flightNumber;
+  final String dateFormatted;
+  final String seatClass;
+  final String seatNumber;
 
   FlightTicket({
     required this.rawData,
@@ -15,36 +18,22 @@ class FlightTicket {
     required this.to,
     required this.carrier,
     required this.flightNumber,
+    required this.dateFormatted,
+    required this.seatClass,
+    required this.seatNumber,
   });
-
-  @override
-  String toString() {
-    return 'Passenger: $passengerName\nPNR: $pnr\nRoute: $from -> $to\nFlight: $carrier $flightNumber';
-  }
 }
 
 class BoardingPassParser {
-  /// Tries to parse the scanned text. Returns a [FlightTicket] if valid, null otherwise.
   static FlightTicket? parse(String scannedData) {
-    // 1. Basic Validation: IATA boarding passes always start with 'M1'
     if (!scannedData.startsWith('M1')) {
       return null;
     }
 
     try {
-      // 2. Regex Strategy
-      // M1                 -> Start anchor
-      // ([A-Z\/\s]+?)      -> Name Group (Capture 1)
-      // \s+                -> Separator
-      // ([A-Z0-9]{6,8})    -> PNR (Capture 2)
-      // \s* -> Optional space
-      // ([A-Z]{3})         -> Origin (Capture 3)
-      // ([A-Z]{3})         -> Destination (Capture 4)
-      // ([A-Z0-9]{2,3})    -> Carrier (Capture 5)
-      // \s* -> Optional space
-      // ([0-9]{3,5})       -> Flight Number (Capture 6)
+      // Regex captures: Name, PNR, Origin, Dest, Carrier, FlightNo, Date(Julian), Class, Seat
       final RegExp regex = RegExp(
-        r'M1([A-Z\/\s]+?)\s+([A-Z0-9]{6,8})\s*([A-Z]{3})([A-Z]{3})([A-Z0-9]{2,3})\s*([0-9]{3,5})',
+        r'M1([A-Z\/\s]+?)\s+([A-Z0-9]{6,8})\s*([A-Z]{3})([A-Z]{3})([A-Z0-9]{2,3})\s*([0-9]{3,5})\s*([0-9]{3})([A-Z])([A-Z0-9]{4})',
         caseSensitive: false,
       );
 
@@ -57,9 +46,18 @@ class BoardingPassParser {
         String to = match.group(4)?.trim() ?? "Unknown";
         String carrier = match.group(5)?.trim() ?? "Unknown";
         String flightNo = match.group(6)?.trim() ?? "Unknown";
+        String julianDate = match.group(7)?.trim() ?? "000";
+        String rawClass = match.group(8)?.trim() ?? "?";
+        String seatNum = match.group(9)?.trim() ?? "-";
 
-        // Logic to handle "Last/Middle/First" and "null" strings
+        // Format seat number (remove leading zeros, e.g. "007D" -> "7D")
+        seatNum = seatNum.replaceFirst(RegExp(r'^0+'), '');
+
         String formattedName = _formatName(rawName);
+        String readableDate = _parseJulianDate(julianDate);
+
+        // Map Class Code (Y -> Economy)
+        String readableClass = _formatClass(rawClass);
 
         return FlightTicket(
           rawData: scannedData,
@@ -69,6 +67,9 @@ class BoardingPassParser {
           to: to,
           carrier: carrier,
           flightNumber: flightNo,
+          dateFormatted: readableDate,
+          seatClass: readableClass,
+          seatNumber: seatNum,
         );
       }
     } catch (e) {
@@ -77,45 +78,81 @@ class BoardingPassParser {
     return null;
   }
 
-  /// Handles name formatting logic:
-  /// 1. Splits by '/'
-  /// 2. Removes "null" or empty parts
-  /// 3. Reorders based on count:
-  ///    - 2 parts: "First Last"
-  ///    - 3 parts: "First Middle Last"
+  /// Maps IATA single-letter codes to human-readable names.
+  static String _formatClass(String code) {
+    const Map<String, String> classMap = {
+      'F': 'First Class',
+      'A': 'First Class', // Discounted
+      'P': 'First Class', // Premium
+      'J': 'Business',
+      'C': 'Business',
+      'D': 'Business',
+      'I': 'Business',
+      'Z': 'Business',
+      'W': 'Premium Economy',
+      'E': 'Premium Economy', // Sometimes Shuttle
+      'Y': 'Economy',
+      'B': 'Economy',
+      'H': 'Economy',
+      'K': 'Economy',
+      'L': 'Economy',
+      'M': 'Economy',
+      'N': 'Economy', // Often Basic Economy
+      'Q': 'Economy',
+      'S': 'Economy',
+      'V': 'Economy',
+      'X': 'Economy', // Award
+      'G': 'Economy', // Group
+    };
+
+    String upperCode = code.toUpperCase();
+    String? name = classMap[upperCode];
+
+    // Returns "Economy" or just "Y" if unknown
+    return name ?? upperCode;
+  }
+
+  static String _parseJulianDate(String julianString) {
+    try {
+      int dayOfYear = int.parse(julianString);
+      final now = DateTime.now();
+      final date = DateTime(now.year, 1, 1).add(Duration(days: dayOfYear - 1));
+      const months = [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun",
+        "Jul",
+        "Aug",
+        "Sep",
+        "Oct",
+        "Nov",
+        "Dec"
+      ];
+      return "${date.day} ${months[date.month - 1]}";
+    } catch (e) {
+      return "Unknown";
+    }
+  }
+
   static String _formatName(String raw) {
     if (!raw.contains('/')) return raw;
-
-    // 1. Split and Filter
-    List<String> parts = raw
-        .split('/')
-        .map((e) => e.trim()) // Remove whitespace around parts
-        .where((e) {
-      // Filter out "null" (case-insensitive) and empty strings
+    List<String> parts = raw.split('/').map((e) => e.trim()).where((e) {
       final lower = e.toLowerCase();
       return e.isNotEmpty && lower != 'null';
     }).toList();
 
     if (parts.isEmpty) return raw;
 
-    // 2. Capitalize parts (Optional UI enhancement)
-    // Converts "DIVYANSH" -> "Divyansh"
     parts = parts.map((e) {
       if (e.length <= 1) return e.toUpperCase();
       return e[0].toUpperCase() + e.substring(1).toLowerCase();
     }).toList();
 
-    // 3. Reorder Logic
-    // Case A: [Last, First] -> "First Last"
-    if (parts.length == 2) {
-      return "${parts[1]} ${parts[0]}";
-    }
-    // Case B: [Last, Middle, First] -> "First Middle Last"
-    else if (parts.length >= 3) {
-      return "${parts[2]} ${parts[1]} ${parts[0]}";
-    }
-
-    // Default: Return joined parts (e.g., just "Last")
+    if (parts.length == 2) return "${parts[1]} ${parts[0]}";
+    if (parts.length >= 3) return "${parts[2]} ${parts[1]} ${parts[0]}";
     return parts.join(" ");
   }
 }
