@@ -1,3 +1,5 @@
+import 'package:intl/intl.dart';
+
 class FlightTicket {
   final String rawData;
   final String passengerName;
@@ -6,9 +8,15 @@ class FlightTicket {
   final String to;
   final String carrier;
   final String flightNumber;
-  final String dateFormatted;
+  final DateTime flightDate;
   final String seatClass;
   final String seatNumber;
+
+  // New fields for API data
+  String? apiDepTerminal;
+  String? apiArrTerminal;
+  DateTime? apiDepTimeUtc; // Store as UTC
+  DateTime? apiArrTimeUtc; // Store as UTC
 
   FlightTicket({
     required this.rawData,
@@ -18,10 +26,12 @@ class FlightTicket {
     required this.to,
     required this.carrier,
     required this.flightNumber,
-    required this.dateFormatted,
+    required this.flightDate,
     required this.seatClass,
     required this.seatNumber,
   });
+
+  String get dateFormatted => DateFormat('dd MMM').format(flightDate);
 }
 
 class BoardingPassParser {
@@ -31,7 +41,6 @@ class BoardingPassParser {
     }
 
     try {
-      // Regex captures: Name, PNR, Origin, Dest, Carrier, FlightNo, Date(Julian), Class, Seat
       final RegExp regex = RegExp(
         r'M1([A-Z\/\s]+?)\s+([A-Z0-9]{6,8})\s*([A-Z]{3})([A-Z]{3})([A-Z0-9]{2,3})\s*([0-9]{3,5})\s*([0-9]{3})([A-Z])([A-Z0-9]{4})',
         caseSensitive: false,
@@ -50,13 +59,10 @@ class BoardingPassParser {
         String rawClass = match.group(8)?.trim() ?? "?";
         String seatNum = match.group(9)?.trim() ?? "-";
 
-        // Format seat number (remove leading zeros, e.g. "007D" -> "7D")
         seatNum = seatNum.replaceFirst(RegExp(r'^0+'), '');
 
         String formattedName = _formatName(rawName);
-        String readableDate = _parseJulianDate(julianDate);
-
-        // Map Class Code (Y -> Economy)
+        DateTime dateObj = _parseJulianDate(julianDate);
         String readableClass = _formatClass(rawClass);
 
         return FlightTicket(
@@ -67,7 +73,7 @@ class BoardingPassParser {
           to: to,
           carrier: carrier,
           flightNumber: flightNo,
-          dateFormatted: readableDate,
+          flightDate: dateObj,
           seatClass: readableClass,
           seatNumber: seatNum,
         );
@@ -78,7 +84,6 @@ class BoardingPassParser {
     return null;
   }
 
-  /// Maps IATA single-letter codes to human-readable names.
   static String _formatClass(String code) {
     const Map<String, String> classMap = {
       'F': 'First Class',
@@ -104,53 +109,35 @@ class BoardingPassParser {
       'X': 'Economy', // Award
       'G': 'Economy', // Group
     };
-
-    String upperCode = code.toUpperCase();
-    String? name = classMap[upperCode];
-
-    // Returns "Economy" or just "Y" if unknown
-    return name ?? upperCode;
+    String upper = code.toUpperCase();
+    return classMap[upper] != null ? "${classMap[upper]} ($upper)" : upper;
   }
 
-  static String _parseJulianDate(String julianString) {
+  static DateTime _parseJulianDate(String julianString) {
     try {
       int dayOfYear = int.parse(julianString);
       final now = DateTime.now();
-      final date = DateTime(now.year, 1, 1).add(Duration(days: dayOfYear - 1));
-      const months = [
-        "Jan",
-        "Feb",
-        "Mar",
-        "Apr",
-        "May",
-        "Jun",
-        "Jul",
-        "Aug",
-        "Sep",
-        "Oct",
-        "Nov",
-        "Dec"
-      ];
-      return "${date.day} ${months[date.month - 1]}";
+      // Logic: If Julian day is 005 (Jan 5) and today is Dec 2025, assume year 2026.
+      // For simplicity, we default to current year.
+      return DateTime(now.year, 1, 1).add(Duration(days: dayOfYear - 1));
     } catch (e) {
-      return "Unknown";
+      return DateTime.now();
     }
   }
 
   static String _formatName(String raw) {
     if (!raw.contains('/')) return raw;
-    List<String> parts = raw.split('/').map((e) => e.trim()).where((e) {
-      final lower = e.toLowerCase();
-      return e.isNotEmpty && lower != 'null';
-    }).toList();
-
+    List<String> parts = raw
+        .split('/')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty && e.toLowerCase() != 'null')
+        .toList();
     if (parts.isEmpty) return raw;
-
-    parts = parts.map((e) {
-      if (e.length <= 1) return e.toUpperCase();
-      return e[0].toUpperCase() + e.substring(1).toLowerCase();
-    }).toList();
-
+    parts = parts
+        .map((e) => e.length <= 1
+            ? e.toUpperCase()
+            : e[0].toUpperCase() + e.substring(1).toLowerCase())
+        .toList();
     if (parts.length == 2) return "${parts[1]} ${parts[0]}";
     if (parts.length >= 3) return "${parts[2]} ${parts[1]} ${parts[0]}";
     return parts.join(" ");
