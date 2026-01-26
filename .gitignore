@@ -41,3 +41,14 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# FVM Version Cache
+.fvm/
+.fvmrc
+
+# Android native build artifacts
+android/app/.cxx/
+
+# Android local / gradle
+android/.gradle/
+android/local.properties

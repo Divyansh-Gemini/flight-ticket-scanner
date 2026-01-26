@@ -1,125 +1,287 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:google_mlkit_barcode_scanning/google_mlkit_barcode_scanning.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:pdfx/pdfx.dart';
 
 void main() {
-  runApp(const MyApp());
+  runApp(const MaterialApp(
+    title: 'File Barcode Scanner',
+    debugShowCheckedModeBanner: false,
+    home: FileScannerScreen(),
+  ));
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class FileScannerScreen extends StatefulWidget {
+  const FileScannerScreen({super.key});
 
-  // This widget is the root of your application.
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
-        useMaterial3: true,
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
-    );
+  State<FileScannerScreen> createState() => _FileScannerScreenState();
+}
+
+class _FileScannerScreenState extends State<FileScannerScreen> {
+  // FIX: In v0.13.0, pass 'formats' directly to the constructor.
+  // We explicitly ask for 'all' formats to ensure 1D barcodes are included.
+  final BarcodeScanner _barcodeScanner = BarcodeScanner(
+    formats: [BarcodeFormat.all],
+  );
+
+  bool _isScanning = false;
+  String? _statusMessage;
+  List<String> _scanResults = [];
+  String? _selectedFileName;
+
+  @override
+  void dispose() {
+    _barcodeScanner.close();
+    super.dispose();
   }
-}
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
-
-  @override
-  State<MyHomePage> createState() => _MyHomePageState();
-}
-
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
-
-  void _incrementCounter() {
+  Future<void> _pickAndScanFile() async {
     setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+      _isScanning = true;
+      _scanResults = [];
+      _statusMessage = "Selecting file...";
+      _selectedFileName = null;
+    });
+
+    try {
+      final FilePickerResult? result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['pdf', 'jpg', 'jpeg', 'png'],
+      );
+
+      if (result == null || result.files.single.path == null) {
+        _resetState("No file selected");
+        return;
+      }
+
+      final String filePath = result.files.single.path!;
+      final String extension =
+          result.files.single.extension?.toLowerCase() ?? '';
+
+      setState(() => _selectedFileName = result.files.single.name);
+
+      if (extension == 'pdf') {
+        await _processPdfFile(filePath);
+      } else {
+        await _processImageFile(filePath);
+      }
+    } catch (e) {
+      _resetState("Error: ${e.toString()}");
+    }
+  }
+
+  Future<void> _processImageFile(String path) async {
+    setState(() => _statusMessage = "Scanning image...");
+    try {
+      final inputImage = InputImage.fromFilePath(path);
+      final barcodes = await _barcodeScanner.processImage(inputImage);
+      _displayResults(barcodes);
+    } catch (e) {
+      _resetState("Failed to scan image: $e");
+    }
+  }
+
+  Future<void> _processPdfFile(String path) async {
+    setState(() => _statusMessage = "Opening PDF...");
+
+    try {
+      final document = await PdfDocument.openFile(path);
+      final int pageCount = document.pagesCount;
+      List<String> allFoundCodes = [];
+
+      final tempDir = await getTemporaryDirectory();
+
+      for (int i = 1; i <= pageCount; i++) {
+        setState(() => _statusMessage = "Scanning page $i of $pageCount...");
+
+        final page = await document.getPage(i);
+
+        // FIX: Keep these as 'double'. Do not convert to 'int'.
+        // Scale 5.0 ensures high resolution for barcode lines.
+        final double targetWidth = page.width * 5;
+        final double targetHeight = page.height * 5;
+
+        final pageImage = await page.render(
+          width: targetWidth,
+          height: targetHeight,
+          format: PdfPageImageFormat.png,
+          // FIX: Force white background.
+          // Transparent backgrounds make barcodes unreadable (black-on-black).
+          backgroundColor: '#FFFFFF',
+        );
+
+        await page.close();
+
+        if (pageImage != null) {
+          final tempFile = File('${tempDir.path}/temp_scan_page_$i.png');
+          await tempFile.writeAsBytes(pageImage.bytes);
+
+          final inputImage = InputImage.fromFilePath(tempFile.path);
+          final barcodes = await _barcodeScanner.processImage(inputImage);
+
+          for (var code in barcodes) {
+            if (code.rawValue != null) {
+              allFoundCodes.add(
+                  "Pg $i: [${code.format.name}] ${code.rawValue}");
+            }
+          }
+
+          // Cleanup temp file immediately
+          await tempFile.delete();
+        }
+      }
+
+      await document.close();
+
+      if (allFoundCodes.isEmpty) {
+        _resetState("No codes found in PDF.");
+      } else {
+        setState(() {
+          _isScanning = false;
+          _statusMessage = null;
+          _scanResults = allFoundCodes;
+        });
+      }
+    } catch (e, stack) {
+      debugPrintStack(stackTrace: stack);
+      _resetState("Failed to process PDF: $e");
+    }
+  }
+
+  void _displayResults(List<Barcode> barcodes) {
+    if (barcodes.isEmpty) {
+      _resetState("No codes found in this file.");
+      return;
+    }
+
+    // Sort to show Barcodes first
+    barcodes.sort((a, b) => a.format.name.compareTo(b.format.name));
+
+    final List<String> codes = barcodes
+        .map((e) => "[${e.format.name}] ${e.rawValue ?? 'Unknown Data'}")
+        .toList();
+
+    setState(() {
+      _isScanning = false;
+      _statusMessage = null;
+      _scanResults = codes;
+    });
+  }
+
+  void _resetState(String message) {
+    setState(() {
+      _isScanning = false;
+      _statusMessage = message;
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
     return Scaffold(
       appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
+        title: const Text("DocuScanner"),
+        backgroundColor: Colors.indigo,
+        foregroundColor: Colors.white,
       ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
+      backgroundColor: Colors.grey[100],
+      body: Padding(
+        padding: const EdgeInsets.all(20.0),
         child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            const Text(
-              'You have pushed the button this many times:',
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildHeader(),
+            const SizedBox(height: 20),
+            ElevatedButton.icon(
+              onPressed: _isScanning ? null : _pickAndScanFile,
+              icon: _isScanning
+                  ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.file_open),
+              label:
+              Text(_isScanning ? "Processing..." : "Select Image or PDF"),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.indigo,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                textStyle:
+                const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
             ),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
+            const SizedBox(height: 20),
+            if (_statusMessage != null)
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.blue[50],
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.blue.shade200),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.info_outline, color: Colors.blue),
+                    const SizedBox(width: 10),
+                    Expanded(
+                        child: Text(_statusMessage!,
+                            style: const TextStyle(color: Colors.blueAccent))),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 10),
+            Expanded(
+              child: _scanResults.isEmpty && !_isScanning
+                  ? Center(
+                  child: Text("No results yet",
+                      style: TextStyle(color: Colors.grey[400])))
+                  : ListView.separated(
+                itemCount: _scanResults.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                itemBuilder: (context, index) {
+                  return Card(
+                    elevation: 2,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                    child: ListTile(
+                      leading:
+                      const Icon(Icons.qr_code_2, color: Colors.indigo),
+                      title: SelectableText(
+                        _scanResults[index],
+                        style:
+                        const TextStyle(fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                  );
+                },
+              ),
             ),
           ],
         ),
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
-      ), // This trailing comma makes auto-formatting nicer for build methods.
+    );
+  }
+
+  Widget _buildHeader() {
+    return Column(
+      children: [
+        const Icon(Icons.document_scanner_outlined,
+            size: 64, color: Colors.indigo),
+        const SizedBox(height: 10),
+        if (_selectedFileName != null)
+          Text(
+            "File: $_selectedFileName",
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+            overflow: TextOverflow.ellipsis,
+          ),
+      ],
     );
   }
 }
