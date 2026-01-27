@@ -18,7 +18,7 @@ class ApiFlightDetails {
 }
 
 class FlightApiService {
-  static const String _apiKey = 'xxxxx'; // <--- KEEP YOUR KEY
+  static const String _apiKey = String.fromEnvironment('RAPID_API_KEY');
   static const String _apiHost = 'aerodatabox.p.rapidapi.com';
 
   static Future<ApiFlightDetails?> fetchDetails(
