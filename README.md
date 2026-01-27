@@ -1,140 +1,112 @@
-# Barcode & QR Code Scanner App
+# Flight Ticket Scanner ✈️
 
-A professional Flutter app that scans barcodes and QR codes from images and PDF files.
+A robust Flutter application that scans physical or digital boarding passes (PDFs & Images) to
+extract flight details, PNR, and passenger information. It enriches the scanned data with real-time
+terminal and gate information using the AeroDataBox API.
 
-## Features
+## 🚀 Features
 
-- ✅ Scan from gallery images
-- ✅ Scan from file manager (images & PDFs)
-- ✅ Support for multiple barcode types (QR, EAN, UPC, Code128, etc.)
-- ✅ PDF support with multi-page scanning
-- ✅ Copy results to clipboard
-- ✅ Clean, modern UI
-- ✅ Works on both Android & iOS
+* **Multi-Format Scanning:** Supports **PDF** (multi-page) and **Image** (JPG/PNG) files.
+* **IATA Standard Parsing:** Decodes standard BCBP (Bar Coded Boarding Pass) PDF417/Aztec codes.
+* **Smart Flight Detection:**
+    * Detects multiple flights in a single file (e.g., Round trips, Layovers).
+    * De-duplicates repeated scans.
+    * Handles "Unassigned" seating logic.
+* **Real-Time API Enrichment:** Fetches live Terminal, Gate, and UTC timings via AeroDataBox API.
+* **Smart Chronology:** Automatically infers the correct flight year (Current vs. Next Year) based
+  on scan date.
+* **Rate Limiting:** Intelligent throttling to respect API usage limits (1 req/sec).
+* **Privacy Focused:** Barcode processing happens entirely on-device using Google ML Kit.
 
-## Installation
+## 🛠️ Tech Stack
 
-1. **Clean previous builds (if upgrading):**
-   ```bash
-   flutter clean
-   ```
+* **Framework:** Flutter (Dart)
+* **Barcode Scanning:** `google_mlkit_barcode_scanning`
+* **PDF Handling:** `pdfx` (Rendering pages to images for scanning)
+* **Networking:** `http`
+* **File Picker:** `file_picker`
+* **API Provider:** [AeroDataBox via RapidAPI](https://rapidapi.com/aedbx-aedbx/api/aerodatabox)
 
-2. **Install dependencies:**
-   ```bash
-   flutter pub get
-   ```
+## 📂 Project Structure
 
-3. **For iOS, install pods:**
-   ```bash
-   cd ios
-   pod install
-   cd ..
-   ```
-
-4. **Run the app:**
-   ```bash
-   flutter run
-   ```
-
-## Supported Formats
-
-### Barcode Types
-- QR Code
-- EAN-8, EAN-13
-- UPC-A, UPC-E
-- Code 39, Code 93, Code 128
-- Codabar
-- ITF
-- Data Matrix
-- PDF417
-- Aztec
-
-### File Types
-- **Images:** JPG, JPEG, PNG, WEBP, GIF, BMP
-- **Documents:** PDF (all pages)
-
-## Project Structure
-
-```
+```text
 lib/
-├── main.dart                    # App entry point
-├── models/
-│   └── scan_result.dart        # Data model for scan results
-├── screens/
-│   ├── home_screen.dart        # Main screen with file selection
-│   └── result_screen.dart      # Display scan results
-└── services/
-    └── barcode_service.dart    # Core scanning logic
+├── main.dart                  # UI, State Management & Scanning Logic
+├── app_theme.dart             # App Colors & Theme Configuration
+├── boarding_pass_parser.dart  # Regex logic for IATA BCBP parsing
+└── flight_api_service.dart    # HTTP calls to RapidAPI
 ```
 
-## Key Dependencies
+## ⚡ Getting Started
 
-- `mobile_scanner` - Barcode/QR code detection
-- `pdf_render` - PDF page rendering
-- `image_picker` - Gallery image selection
-- `file_picker` - File system access
-- `image` - Image processing
+### 1. Prerequisites
 
-## Platform-Specific Setup
+* Flutter SDK installed (Version 3.0.0+)
+* An Android/iOS device or emulator.
+* A RapidAPI Account (for the API Key).
 
-### Android
-- Minimum SDK: 21 (Android 5.0)
-- Target SDK: 34 (Android 14)
-- Permissions configured in `AndroidManifest.xml`
+### 2. API Key Setup
 
-### iOS
-- Minimum iOS: 12.0
-- Permissions configured in `Info.plist`
-- Photo library and camera access required
+This project uses **AeroDataBox** for flight data.
 
-## Usage
+1. Go to [RapidAPI - AeroDataBox](https://rapidapi.com/aedbx-aedbx/api/aerodatabox).
+2. Subscribe to the **Free Tier**.
+3. Copy your `X-RapidAPI-Key`.
 
-1. Launch the app
-2. Choose one of three options:
-    - Pick Image from Gallery
-    - Pick Image from Files
-    - Pick PDF File
-3. Select your file
-4. View scanned results
-5. Tap copy icon to copy any result
+### 3. Installation
 
-## Testing
+Clone the repository:
 
-Test with various barcode types:
-- QR codes from websites
-- Product barcodes (EAN/UPC)
-- Multi-page PDF documents
-- Different image formats
-
-## Build for Production
-
-### Android
 ```bash
-flutter build apk --release
-# or
-flutter build appbundle --release
+git clone [https://github.com/Divyansh-Gemini/flight-ticket-scanner.git](https://github.com/Divyansh-Gemini/flight-ticket-scanner.git)
+cd flight-ticket-scanner
 ```
 
-### iOS
+Install dependencies:
+
 ```bash
-flutter build ios --release
+flutter pub get
 ```
 
-## Troubleshooting
+### 4. Running the App
 
-**No barcodes detected:**
-- Ensure image quality is good
-- Try higher resolution images
-- Check barcode is clearly visible
+To keep your API key secure, this project uses compile-time variables. **Do not hardcode your key in
+the Dart files.**
 
-**PDF scanning slow:**
-- Large PDFs may take time
-- Processing indicator shows progress
+Run the app using the `--dart-define` flag:
 
-**Permission issues:**
-- Grant storage/photo permissions
-- Check platform-specific settings
+```bash
+flutter run --dart-define=RAPID_API_KEY=YOUR_ACTUAL_API_KEY_HERE
+```
 
-## License
+*Note: For VS Code users, you can add this to your `launch.json` args.*
 
-This project is open source and available for modification and distribution.
+## 📸 Usage Guide
+
+1. **Launch the App**: Open Flight Ticket Scanner.
+2. **Select File**: Tap "Select Image or PDF".
+3. **Processing**:
+    * **Images:** Scanned immediately.
+    * **PDFs:** The app renders each page internally and scans for barcodes.
+4. **View Results**:
+    * Valid tickets appear as detailed cards with Origin, Destination, and PNR.
+    * The app auto-fetches Terminal details (orange badge).
+    * Raw data is displayed at the bottom for debugging.
+
+## 🛡️ Privacy & Security
+
+* **Barcode Parsing:** Performed locally on the device using ML Kit. No boarding pass images are
+  uploaded to any server.
+* **API Requests:** Only the Flight Number and Date are sent to the API provider to fetch terminal
+  details. PNR and Passenger Names remain local.
+
+## 🤝 Contributing
+
+Contributions are welcome! Please fork the repository and submit a pull request for any enhancements
+or bug fixes.
+
+1. Fork the Project
+2. Create your Feature Branch (`git checkout -b feature/AmazingFeature`)
+3. Commit your Changes (`git commit -m 'Add some AmazingFeature'`)
+4. Push to the Branch (`git push origin feature/AmazingFeature`)
+5. Open a Pull Request
