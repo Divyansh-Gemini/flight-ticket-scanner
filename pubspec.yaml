@@ -1,4 +1,4 @@
-name: docuscanner
+name: flight_ticket_scanner
 description: A new Flutter project.
 publish_to: 'none'
 version: 1.0.0+1
@@ -10,17 +10,10 @@ dependencies:
   flutter:
     sdk: flutter
 
-  # File selection
-  file_picker: ^8.0.0
-
-  # Google's ML Kit for Barcode Scanning
-  google_mlkit_barcode_scanning: ^0.13.0
-
-  # PDF Rendering
-  pdfx: ^2.6.0
-
-  # Helper for temp files
-  path_provider: ^2.1.2
+  file_picker: ^8.0.0                     # File selection
+  google_mlkit_barcode_scanning: ^0.13.0  # Google's ML Kit for Barcode Scanning
+  pdfx: ^2.6.0                            # PDF Rendering
+  path_provider: ^2.1.2                   # Helper for temp files
   http: ^1.2.0
   intl: ^0.19.0
 

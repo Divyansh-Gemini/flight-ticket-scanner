@@ -8,14 +8,16 @@ import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdfx/pdfx.dart';
 
+import 'app_theme.dart';
 import 'boarding_pass_parser.dart';
 import 'flight_api_service.dart';
 
 void main() {
-  runApp(const MaterialApp(
-    title: 'File Barcode Scanner',
+  runApp(MaterialApp(
+    title: 'Flight Ticket Scanner',
     debugShowCheckedModeBanner: false,
-    home: FileScannerScreen(),
+    theme: appTheme,
+    home: const FileScannerScreen(),
   ));
 }
 
@@ -27,25 +29,24 @@ class FileScannerScreen extends StatefulWidget {
 }
 
 class _FileScannerScreenState extends State<FileScannerScreen> {
-  // Constants
-  final Color _primaryColor = Colors.indigo;
+  // --- Resources ---
   final BarcodeScanner _barcodeScanner = BarcodeScanner(
     formats: [BarcodeFormat.all],
   );
 
-  // State Variables
+  // --- State Variables ---
   bool _isScanning = false;
   bool _isLoadingApi = false;
   String? _statusMessage;
-
-  List<FlightTicket> _foundTickets = [];
-
-  List<String> _otherScanResults = [];
   String? _selectedFileName;
+
+  // Data
+  List<FlightTicket> _foundTickets = [];
+  List<String> _otherScanResults = [];
 
   @override
   void dispose() {
-    _barcodeScanner.close();
+    _barcodeScanner.close(); // Prevent memory leaks
     super.dispose();
   }
 
@@ -53,18 +54,20 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
   // LOGIC SECTION
   // ---------------------------------------------------------------------------
 
+  /// Entry point: Picks file and routes to image or PDF processor
   Future<void> _pickAndScanFile() async {
-    debugPrint("User initiated file picker.");
+    debugPrint("UI: User initiated file picker.");
     _resetState(message: "Selecting file...");
 
     try {
+      // Allow specific extensions to prevent unsupported file errors
       final FilePickerResult? result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['pdf', 'jpg', 'jpeg', 'png'],
       );
 
       if (result == null || result.files.single.path == null) {
-        debugPrint("File picker canceled.");
+        debugPrint("UI: File picker canceled.");
         _resetState(message: "No file selected");
         return;
       }
@@ -78,17 +81,21 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
         _selectedFileName = result.files.single.name;
       });
 
+      debugPrint("Logic: Processing file -> $filePath ($extension)");
+
       if (extension == 'pdf') {
         await _processPdfFile(filePath);
       } else {
         await _processImageFile(filePath);
       }
-    } catch (e) {
-      debugPrint("Error in _pickAndScanFile: $e");
+    } catch (e, stack) {
+      debugPrint("Error: _pickAndScanFile failed: $e");
+      debugPrintStack(stackTrace: stack);
       _resetState(message: "Error: ${e.toString()}");
     }
   }
 
+  /// Handles direct image files (JPG, PNG)
   Future<void> _processImageFile(String path) async {
     setState(() => _statusMessage = "Scanning image...");
     try {
@@ -96,33 +103,41 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
       final barcodes = await _barcodeScanner.processImage(inputImage);
       await _processFoundBarcodes(barcodes);
     } catch (e) {
-      debugPrint("Image scan error: $e");
+      debugPrint("Error: Image scan failed: $e");
       _resetState(message: "Failed to scan image: $e");
     }
   }
 
+  /// Renders PDF pages to images for ML Kit processing
   Future<void> _processPdfFile(String path) async {
     setState(() => _statusMessage = "Opening PDF...");
+    PdfDocument? document;
+
     try {
-      final document = await PdfDocument.openFile(path);
+      document = await PdfDocument.openFile(path);
       final int pageCount = document.pagesCount;
       List<Barcode> allBarcodes = [];
       final tempDir = await getTemporaryDirectory();
+
+      debugPrint("Logic: PDF opened with $pageCount pages.");
 
       for (int i = 1; i <= pageCount; i++) {
         if (!mounted) return;
         setState(() => _statusMessage = "Scanning page $i of $pageCount...");
 
         final page = await document.getPage(i);
+
+        // Render at 5x scale for better barcode clarity
         final pageImage = await page.render(
           width: page.width * 5,
           height: page.height * 5,
           format: PdfPageImageFormat.png,
           backgroundColor: '#FFFFFF',
         );
-        await page.close();
+        await page.close(); // Close page immediately to free memory
 
         if (pageImage != null) {
+          // Write temp file for ML Kit
           final tempFile = File('${tempDir.path}/temp_scan_page_$i.png');
           await tempFile.writeAsBytes(pageImage.bytes);
 
@@ -130,18 +145,22 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
           final barcodes = await _barcodeScanner.processImage(inputImage);
           allBarcodes.addAll(barcodes);
 
-          await tempFile.delete();
+          await tempFile.delete(); // Cleanup temp file
         }
       }
-      await document.close();
+
       await _processFoundBarcodes(allBarcodes);
     } catch (e, stack) {
+      debugPrint("Error: PDF processing failed: $e");
       debugPrintStack(stackTrace: stack);
       _resetState(message: "Failed to process PDF: $e");
+    } finally {
+      // Ensure document is closed even if error occurs
+      await document?.close();
     }
   }
 
-  /// Iterates all barcodes to find unique flights
+  /// De-duplicates and filters valid boarding passes
   Future<void> _processFoundBarcodes(List<Barcode> barcodes) async {
     if (!mounted) return;
 
@@ -152,26 +171,27 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
 
     List<FlightTicket> validTickets = [];
     List<String> others = [];
-    Set<String> uniqueFlightIds = {}; // For deduplication
+    Set<String> uniqueFlightIds = {}; // Key: FlightNo_Date_Origin
 
-    debugPrint("Processing ${barcodes.length} barcode(s)...");
+    debugPrint("Logic: Analyzing ${barcodes.length} raw barcodes...");
 
     for (var code in barcodes) {
       final String rawValue = code.rawValue ?? "";
 
-      // Attempt parse
+      // Try parsing as Flight Ticket
       FlightTicket? ticket = BoardingPassParser.parse(rawValue);
 
       if (ticket != null) {
-        // We create a unique key based on Flight Number + Date + Origin
-        // This handles cases where the same boarding pass has 2 QR codes for the same flight.
-        String uniqueKey = "${ticket.carrier}${ticket.flightNumber}_${ticket.dateFormatted}_${ticket.from}";
+        // Create unique key to prevent duplicate scans of the same ticket
+        String uniqueKey =
+            "${ticket.carrier}${ticket.flightNumber}_${ticket.dateFormatted}_${ticket.from}";
 
         if (!uniqueFlightIds.contains(uniqueKey)) {
           uniqueFlightIds.add(uniqueKey);
           validTickets.add(ticket);
+          debugPrint("Logic: Found valid ticket -> $uniqueKey");
         } else {
-          debugPrint("Duplicate ticket found (and skipped): $uniqueKey");
+          debugPrint("Logic: Skipped duplicate -> $uniqueKey");
         }
       }
 
@@ -182,43 +202,40 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
 
     setState(() {
       _isScanning = false;
-      _statusMessage = validTickets.isEmpty ? "No valid boarding pass data found." : null;
+      _statusMessage =
+          validTickets.isEmpty ? "No valid boarding pass data found." : null;
       _foundTickets = validTickets;
       _otherScanResults = others;
     });
 
     if (validTickets.isNotEmpty) {
-      debugPrint("Found ${validTickets.length} unique tickets. Fetching API details...");
+      debugPrint(
+          "Logic: Fetching API details for ${validTickets.length} tickets...");
       await _fetchApiDetailsForList(validTickets);
     }
   }
 
-  /// Fetches API details for ALL found tickets sequentially with Rate Limiting
+  /// Sequential API fetch with 1.2s delay to respect Rate Limits
   Future<void> _fetchApiDetailsForList(List<FlightTicket> tickets) async {
     setState(() => _isLoadingApi = true);
 
     for (int i = 0; i < tickets.length; i++) {
-      // 1. Safety Check: Stop if user left the screen
       if (!mounted) return;
 
-      // 2. RATE LIMITING LOGIC
-      // If this is not the first request, wait to respect the 1 req/sec limit.
-      // We use 1200ms (1.2s) to be safe and account for network jitter.
+      // Rate Limiting: Wait 1.2s between calls (excluding the first one)
       if (i > 0) {
-        debugPrint("Rate Limit: Pausing for 1.2s before next API call...");
+        debugPrint("API: Throttling request... waiting 1.2s");
         await Future.delayed(const Duration(milliseconds: 1200));
       }
 
       var ticket = tickets[i];
 
-      // 3. Perform the fetch
       final details = await FlightApiService.fetchDetails(
         ticket.carrier,
         ticket.flightNumber,
         ticket.flightDate,
       );
 
-      // 4. Update UI if screen is still valid
       if (mounted) {
         setState(() {
           if (details != null) {
@@ -226,7 +243,7 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
             ticket.apiArrTerminal = details.arrTerminal;
             ticket.apiDepTimeUtc = details.depTimeUtc;
             ticket.apiArrTimeUtc = details.arrTimeUtc;
-            ticket.apiStatus = null; // Success
+            ticket.apiStatus = null; // Clear error if success
           } else {
             ticket.apiStatus = "Flight status unavailable.";
           }
@@ -260,12 +277,7 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text("DocuScanner"),
-        backgroundColor: _primaryColor,
-        foregroundColor: Colors.white,
-      ),
-      backgroundColor: Colors.grey[100],
+      appBar: AppBar(title: const Text("Flight Ticket Scanner")),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20.0),
         child: Column(
@@ -275,18 +287,21 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
             const SizedBox(height: 20),
             _buildScanButton(),
             const SizedBox(height: 20),
-            if (_statusMessage != null) _buildInfoBox(_statusMessage!),
 
-            // CHANGED: Render list of tickets
+            // Status Messages
+            if (_statusMessage != null)
+              _buildInfoBox(_statusMessage!, AppColors.info),
+
+            // Results List
             if (_foundTickets.isNotEmpty && !_isScanning) ...[
               const SizedBox(height: 10),
-              // Use collection for to generate widgets
               for (var ticket in _foundTickets) ...[
                 _buildTicketCard(ticket),
-                const SizedBox(height: 20), // Spacing between multiple tickets
+                const SizedBox(height: 20),
               ]
             ],
 
+            // Raw Data Debug
             if (_otherScanResults.isNotEmpty && !_isScanning)
               _buildRawDataSection(),
           ],
@@ -298,12 +313,16 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
   Widget _buildHeader() {
     return Column(
       children: [
-        Icon(Icons.document_scanner_outlined, size: 64, color: _primaryColor),
+        const Icon(Icons.document_scanner_outlined,
+            size: 64, color: AppColors.contentPrimary),
         const SizedBox(height: 10),
         if (_selectedFileName != null)
           Text(
             "File: $_selectedFileName",
-            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+            style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 14,
+                color: AppColors.contentSecondary),
             overflow: TextOverflow.ellipsis,
           ),
       ],
@@ -315,34 +334,37 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
       onPressed: _isScanning ? null : _pickAndScanFile,
       icon: _isScanning
           ? const SizedBox(
-          width: 20,
-          height: 20,
-          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                  strokeWidth: 2, color: AppColors.contentPrimary))
           : const Icon(Icons.file_open),
       label: Text(_isScanning ? "Processing..." : "Select Image or PDF"),
       style: ElevatedButton.styleFrom(
-        backgroundColor: _primaryColor,
-        foregroundColor: Colors.white,
+        backgroundColor: AppColors.info,
+        // Use Info color for primary action
+        foregroundColor: AppColors.contentPrimary,
         padding: const EdgeInsets.symmetric(vertical: 16),
         textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        disabledBackgroundColor: AppColors.surfaceSecondary,
       ),
     );
   }
 
-  Widget _buildInfoBox(String text) {
+  Widget _buildInfoBox(String text, Color color) {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.blue[50],
+        color: color.withOpacity(0.1),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.blue.shade200),
+        border: Border.all(color: color.withOpacity(0.3)),
       ),
       child: Row(
         children: [
-          const Icon(Icons.info_outline, color: Colors.blue),
+          Icon(Icons.info_outline, color: color),
           const SizedBox(width: 10),
-          Expanded(child: Text(text, style: const TextStyle(color: Colors.blueAccent))),
+          Expanded(child: Text(text, style: TextStyle(color: color))),
         ],
       ),
     );
@@ -350,58 +372,77 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
 
   Widget _buildTicketCard(FlightTicket ticket) {
     return Card(
-      elevation: 4,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      // Using AppTheme defaults
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
+          // Card Header
           Container(
             padding: const EdgeInsets.all(16),
-            color: _primaryColor,
+            color: AppColors.surfaceSecondary,
+            // Header matches card but maybe slightly lighter/darker logic if needed
             child: Row(
               children: [
-                const Icon(Icons.airplanemode_active, color: Colors.white),
+                const Icon(Icons.airplanemode_active,
+                    color: AppColors.contentPrimary),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        // Distinguish flights if there are multiple
-                        _foundTickets.length > 1 ? "Flight Leg" : "Boarding Pass Found",
-                        style: const TextStyle(color: Colors.white70, fontSize: 12),
+                        _foundTickets.length > 1
+                            ? "Flight Leg"
+                            : "Boarding Pass Found",
+                        style: const TextStyle(
+                            color: AppColors.contentSecondary, fontSize: 12),
                       ),
-                      Text("${ticket.carrier} ${ticket.flightNumber}",
-                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                      Text(
+                        "${ticket.carrier} ${ticket.flightNumber}",
+                        style: const TextStyle(
+                            color: AppColors.contentPrimary,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16),
+                      ),
                     ],
                   ),
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(4)),
-                  child: Text(ticket.pnr, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                      color: AppColors.surfacePrimary, // Darker pill
+                      borderRadius: BorderRadius.circular(4)),
+                  child: Text(ticket.pnr,
+                      style: const TextStyle(
+                          color: AppColors.positive,
+                          fontWeight: FontWeight.bold)),
                 )
               ],
             ),
           ),
 
-          // API Status / Error Bar (Specific to this ticket)
+          // API Status Bar
           if (ticket.apiStatus != null)
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
-              color: Colors.orange.shade50,
+              color: AppColors.warning.withOpacity(0.1),
               child: Row(
                 children: [
-                  Icon(Icons.info_outline, size: 14, color: Colors.orange.shade800),
+                  const Icon(Icons.warning_amber_rounded,
+                      size: 14, color: AppColors.warning),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: Text(ticket.apiStatus!, style: TextStyle(fontSize: 11, color: Colors.orange.shade800)),
+                    child: Text(ticket.apiStatus!,
+                        style: const TextStyle(
+                            fontSize: 11, color: AppColors.warning)),
                   ),
                 ],
               ),
             ),
 
+          // Card Body
           Padding(
             padding: const EdgeInsets.all(20.0),
             child: Column(
@@ -409,36 +450,54 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    _buildAirportCode(ticket.from, "Origin", _formatTerminal(ticket.apiDepTerminal)),
-                    const Icon(Icons.arrow_forward, color: Colors.grey),
-                    _buildAirportCode(ticket.to, "Destination", _formatTerminal(ticket.apiArrTerminal)),
+                    _buildAirportCode(ticket.from, "Origin",
+                        _formatTerminal(ticket.apiDepTerminal)),
+                    const Icon(Icons.arrow_forward,
+                        color: AppColors.contentSecondary),
+                    _buildAirportCode(ticket.to, "Destination",
+                        _formatTerminal(ticket.apiArrTerminal)),
                   ],
                 ),
                 const SizedBox(height: 20),
+
+                // Times
                 if (ticket.apiDepTimeUtc != null) ...[
-                  _buildDateTimeRow("Departure", _formatDateTimeIST(ticket.apiDepTimeUtc)),
+                  _buildDateTimeRow(
+                      "Departure", _formatDateTimeIST(ticket.apiDepTimeUtc)),
                   const SizedBox(height: 12),
-                  _buildDateTimeRow("Arrival", _formatDateTimeIST(ticket.apiArrTimeUtc)),
+                  _buildDateTimeRow(
+                      "Arrival", _formatDateTimeIST(ticket.apiArrTimeUtc)),
                 ] else ...[
-                  _buildDateTimeRow("Departure Date", "${ticket.dateFormatted} ${DateTime.now().year}"),
+                  _buildDateTimeRow("Departure Date",
+                      "${ticket.dateFormatted} ${DateTime.now().year}"),
                   const SizedBox(height: 4),
-                  Align(
+                  const Align(
                     alignment: Alignment.centerRight,
-                    child: Text("(Exact time not in barcode)", style: TextStyle(fontSize: 10, color: Colors.grey.shade600, fontStyle: FontStyle.italic)),
+                    child: Text("(Exact time not in barcode)",
+                        style: TextStyle(
+                            fontSize: 10,
+                            color: AppColors.contentSecondary,
+                            fontStyle: FontStyle.italic)),
                   ),
                 ],
-                const Divider(height: 30),
+
+                const Divider(height: 30, color: AppColors.borderDefault),
+
+                // Details
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Expanded(child: _buildDetailItem("Passenger", ticket.passengerName)),
+                    Expanded(
+                        child: _buildDetailItem(
+                            "Passenger", ticket.passengerName)),
                   ],
                 ),
                 const SizedBox(height: 16),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Expanded(child: _buildDetailItem("Class", ticket.seatClass)),
+                    Expanded(
+                        child: _buildDetailItem("Class", ticket.seatClass)),
                     _buildDetailItem("Seat", ticket.seatNumber),
                   ],
                 ),
@@ -455,7 +514,10 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SizedBox(height: 20),
-        const Text("Raw Scan Data:", style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+        const Text("Raw Scan Data:",
+            style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: AppColors.contentSecondary)),
         const SizedBox(height: 10),
         ListView.separated(
           shrinkWrap: true,
@@ -463,11 +525,13 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
           itemCount: _otherScanResults.length,
           separatorBuilder: (_, __) => const SizedBox(height: 10),
           itemBuilder: (context, index) => Card(
-            elevation: 1,
-            color: Colors.white,
+            elevation: 0,
+            color: AppColors.surfaceSecondary,
             child: Padding(
               padding: const EdgeInsets.all(12.0),
-              child: SelectableText(_otherScanResults[index], style: const TextStyle(fontSize: 12, color: Colors.grey)),
+              child: SelectableText(_otherScanResults[index],
+                  style: const TextStyle(
+                      fontSize: 12, color: AppColors.contentSecondary)),
             ),
           ),
         ),
@@ -481,8 +545,16 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: const TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.bold)),
-        Text(value, style: TextStyle(fontSize: 14, color: _primaryColor, fontWeight: FontWeight.w600)),
+        Text(label,
+            style: const TextStyle(
+                fontSize: 12,
+                color: AppColors.contentSecondary,
+                fontWeight: FontWeight.bold)),
+        Text(value,
+            style: const TextStyle(
+                fontSize: 14,
+                color: AppColors.info,
+                fontWeight: FontWeight.w600)),
       ],
     );
   }
@@ -490,16 +562,28 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
   Widget _buildAirportCode(String code, String label, String terminal) {
     return Column(
       children: [
-        Text(code, style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: _primaryColor)),
+        Text(code,
+            style: const TextStyle(
+                fontSize: 28,
+                fontWeight: FontWeight.w900,
+                color: AppColors.contentPrimary)),
         if (terminal != "-")
           Container(
             margin: const EdgeInsets.only(top: 4),
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(color: Colors.orange.shade100, borderRadius: BorderRadius.circular(4)),
-            child: Text(terminal, style: TextStyle(fontSize: 12, color: Colors.orange.shade900, fontWeight: FontWeight.bold)),
+            decoration: BoxDecoration(
+                color: AppColors.info.withOpacity(0.2),
+                borderRadius: BorderRadius.circular(4)),
+            child: Text(terminal,
+                style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.info,
+                    fontWeight: FontWeight.bold)),
           ),
         const SizedBox(height: 4),
-        Text(label, style: const TextStyle(fontSize: 10, color: Colors.grey)),
+        Text(label,
+            style: const TextStyle(
+                fontSize: 10, color: AppColors.contentSecondary)),
       ],
     );
   }
@@ -508,9 +592,15 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+        Text(label,
+            style: const TextStyle(
+                fontSize: 12, color: AppColors.contentSecondary)),
         const SizedBox(height: 4),
-        Text(value, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black87)),
+        Text(value,
+            style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: AppColors.contentPrimary)),
       ],
     );
   }
