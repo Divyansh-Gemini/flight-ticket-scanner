@@ -58,7 +58,7 @@ This project uses **AeroDataBox** for flight data.
 Clone the repository:
 
 ```bash
-git clone [https://github.com/Divyansh-Gemini/flight-ticket-scanner.git](https://github.com/Divyansh-Gemini/flight-ticket-scanner.git)
+git clone https://github.com/Divyansh-Gemini/flight-ticket-scanner.git
 cd flight-ticket-scanner
 ```
 
