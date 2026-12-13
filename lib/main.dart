@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_mlkit_barcode_scanning/google_mlkit_barcode_scanning.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdfx/pdfx.dart';
@@ -11,6 +13,7 @@ import 'package:pdfx/pdfx.dart';
 import 'app_theme.dart';
 import 'boarding_pass_parser.dart';
 import 'flight_api_service.dart';
+import 'ocr_parser.dart';
 
 void main() {
   runApp(MaterialApp(
@@ -34,6 +37,8 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
     formats: [BarcodeFormat.all],
   );
 
+  final TextRecognizer _textRecognizer = TextRecognizer();
+
   // --- State Variables ---
   bool _isScanning = false;
   bool _isLoadingApi = false;
@@ -46,7 +51,8 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
 
   @override
   void dispose() {
-    _barcodeScanner.close(); // Prevent memory leaks
+    _barcodeScanner.close();
+    _textRecognizer.close(); // Crucial: Close to prevent memory leaks
     super.dispose();
   }
 
@@ -54,20 +60,17 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
   // LOGIC SECTION
   // ---------------------------------------------------------------------------
 
-  /// Entry point: Picks file and routes to image or PDF processor
-  Future<void> _pickAndScanFile() async {
-    debugPrint("UI: User initiated file picker.");
+  /// Entry point: Picks file and routes to Barcode or OCR processor
+  Future<void> _pickAndScanFile({required bool useOcr}) async {
     _resetState(message: "Selecting file...");
 
     try {
-      // Allow specific extensions to prevent unsupported file errors
       final FilePickerResult? result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['pdf', 'jpg', 'jpeg', 'png'],
       );
 
       if (result == null || result.files.single.path == null) {
-        debugPrint("UI: File picker canceled.");
         _resetState(message: "No file selected");
         return;
       }
@@ -81,18 +84,106 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
         _selectedFileName = result.files.single.name;
       });
 
-      debugPrint("Logic: Processing file -> $filePath ($extension)");
-
-      if (extension == 'pdf') {
-        await _processPdfFile(filePath);
+      if (useOcr) {
+        if (extension == 'pdf') {
+          await _processPdfForOcr(filePath);
+        } else {
+          await _processImageForOcr(filePath);
+        }
       } else {
-        await _processImageFile(filePath);
+        // Existing Barcode Flow
+        if (extension == 'pdf') {
+          await _processPdfFile(filePath);
+        } else {
+          await _processImageFile(filePath);
+        }
       }
-    } catch (e, stack) {
-      debugPrint("Error: _pickAndScanFile failed: $e");
-      debugPrintStack(stackTrace: stack);
+    } catch (e) {
       _resetState(message: "Error: ${e.toString()}");
     }
+  }
+
+  /// OCR: Handles direct images
+  Future<void> _processImageForOcr(String path) async {
+    setState(() => _statusMessage = "Extracting text...");
+    try {
+      final inputImage = InputImage.fromFilePath(path);
+      final recognizedText = await _textRecognizer.processImage(inputImage);
+
+      final ticket = OcrParser.parseFromText(recognizedText.text);
+      await _handleOcrResult(ticket, recognizedText.text);
+    } catch (e) {
+      _resetState(message: "OCR failed: $e");
+    }
+  }
+
+  /// OCR: Renders PDF pages to images and scans text
+  Future<void> _processPdfForOcr(String path) async {
+    setState(() => _statusMessage = "Reading PDF text...");
+    PdfDocument? document;
+    try {
+      document = await PdfDocument.openFile(path);
+      String fullPdfText = "";
+      final tempDir = await getTemporaryDirectory();
+
+      for (int i = 1; i <= document.pagesCount; i++) {
+        if (!mounted) return;
+        setState(() => _statusMessage = "Scanning page $i...");
+
+        final page = await document.getPage(i);
+        // Render at 2x scale (sufficient for text OCR)
+        final pageImage =
+            await page.render(width: page.width * 2, height: page.height * 2);
+        await page.close();
+
+        if (pageImage != null) {
+          final tempFile = File('${tempDir.path}/ocr_page_$i.png');
+          await tempFile.writeAsBytes(pageImage.bytes);
+
+          final inputImage = InputImage.fromFilePath(tempFile.path);
+          final recognizedText = await _textRecognizer.processImage(inputImage);
+          fullPdfText += "${recognizedText.text}\n";
+
+          await tempFile.delete();
+        }
+      }
+
+      final ticket = OcrParser.parseFromText(fullPdfText);
+      await _handleOcrResult(ticket, fullPdfText);
+    } catch (e) {
+      _resetState(message: "PDF OCR failed: $e");
+    } finally {
+      await document?.close();
+    }
+  }
+
+  /// OCR: Updates UI without calling API
+  Future<void> _handleOcrResult(FlightTicket? ticket, String rawText) async {
+    if (!mounted) return;
+
+    if (ticket == null) {
+      setState(() {
+        _isScanning = false;
+        _statusMessage = "Could not identify flight details.";
+        _otherScanResults = [rawText];
+      });
+      return;
+    }
+
+    setState(() {
+      _isScanning = false;
+      _statusMessage = null; // Success
+      _foundTickets = [ticket];
+      _otherScanResults = [rawText];
+    });
+  }
+
+  void _copyToClipboard(String text) {
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+          content: Text("Copied to clipboard"), duration: Duration(seconds: 1)),
+    );
   }
 
   /// Handles direct image files (JPG, PNG)
@@ -285,7 +376,7 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
           children: [
             _buildHeader(),
             const SizedBox(height: 20),
-            _buildScanButton(),
+            _buildScanButtons(),
             const SizedBox(height: 20),
 
             // Status Messages
@@ -329,25 +420,75 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
     );
   }
 
-  Widget _buildScanButton() {
-    return ElevatedButton.icon(
-      onPressed: _isScanning ? null : _pickAndScanFile,
-      icon: _isScanning
-          ? const SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(
-                  strokeWidth: 2, color: AppColors.contentPrimary))
-          : const Icon(Icons.file_open),
-      label: Text(_isScanning ? "Processing..." : "Select Image or PDF"),
-      style: ElevatedButton.styleFrom(
-        backgroundColor: AppColors.info,
-        // Use Info color for primary action
-        foregroundColor: AppColors.contentPrimary,
-        padding: const EdgeInsets.symmetric(vertical: 16),
-        textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        disabledBackgroundColor: AppColors.surfaceSecondary,
+  Widget _buildScanButtons() {
+    return Column(
+      children: [
+        // Primary Barcode Button
+        _buildStyledButton(
+          label: "Scan Barcode",
+          subLabel: "Best for high-quality PDFs",
+          icon: Icons.qr_code_scanner,
+          onPressed: () => _pickAndScanFile(useOcr: false),
+          color: AppColors.info,
+        ),
+        const SizedBox(height: 16),
+        // Secondary OCR Button
+        _buildStyledButton(
+          label: "Extract via OCR",
+          subLabel: "Best for blurry images/photos",
+          icon: Icons.text_snippet_outlined,
+          onPressed: () => _pickAndScanFile(useOcr: true),
+          color: AppColors.positive,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStyledButton({
+    required String label,
+    required String subLabel,
+    required IconData icon,
+    required VoidCallback onPressed,
+    required Color color,
+  }) {
+    return SizedBox(
+      width: double.infinity,
+      child: ElevatedButton(
+        onPressed: _isScanning ? null : onPressed,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: color.withOpacity(0.15),
+          foregroundColor: color,
+          side: BorderSide(color: color.withOpacity(0.5)),
+          padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 28),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label,
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold)),
+                  Text(subLabel,
+                      style: const TextStyle(
+                          fontSize: 12, color: AppColors.contentSecondary)),
+                ],
+              ),
+            ),
+            if (_isScanning)
+              const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2))
+            else
+              const Icon(Icons.chevron_right, size: 20),
+          ],
+        ),
       ),
     );
   }
@@ -514,26 +655,58 @@ class _FileScannerScreenState extends State<FileScannerScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SizedBox(height: 20),
-        const Text("Raw Scan Data:",
-            style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: AppColors.contentSecondary)),
+        const Text(
+          "Raw Scan Data:",
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: AppColors.contentSecondary,
+          ),
+        ),
         const SizedBox(height: 10),
         ListView.separated(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           itemCount: _otherScanResults.length,
           separatorBuilder: (_, __) => const SizedBox(height: 10),
-          itemBuilder: (context, index) => Card(
-            elevation: 0,
-            color: AppColors.surfaceSecondary,
-            child: Padding(
-              padding: const EdgeInsets.all(12.0),
-              child: SelectableText(_otherScanResults[index],
-                  style: const TextStyle(
-                      fontSize: 12, color: AppColors.contentSecondary)),
-            ),
-          ),
+          itemBuilder: (context, index) {
+            final String currentLine = _otherScanResults[index];
+
+            return Card(
+              elevation: 0,
+              color: AppColors.surfaceSecondary,
+              child: Padding(
+                padding: const EdgeInsets.all(8.0),
+                child: Row(
+                  // Aligns the copy button to the top of the card
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 8.0, top: 8.0),
+                        child: SelectableText(
+                          currentLine,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppColors.contentSecondary,
+                          ),
+                        ),
+                      ),
+                    ),
+                    // --- TOP-RIGHT ALIGNED COPY BUTTON ---
+                    IconButton(
+                      icon: const Icon(Icons.copy,
+                          size: 16, color: AppColors.contentSecondary),
+                      onPressed: () => _copyToClipboard(currentLine),
+                      tooltip: 'Copy this line',
+                      visualDensity: VisualDensity.compact,
+                      alignment: Alignment
+                          .topRight, // Ensures icon is tucked into the corner
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         ),
       ],
     );

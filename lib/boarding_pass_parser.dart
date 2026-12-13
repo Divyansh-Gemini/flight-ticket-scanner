@@ -31,6 +31,9 @@ class FlightTicket {
     required this.flightDate,
     required this.seatClass,
     required this.seatNumber,
+    this.apiDepTerminal,
+    this.apiArrTerminal,
+    this.apiArrTimeUtc,
   });
 
   String get dateFormatted => DateFormat('dd MMM').format(flightDate);
